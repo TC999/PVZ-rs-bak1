@@ -59,6 +59,7 @@
 | `board.rs` 网格数组（248-252） | Rust 声明 `[[T; 9]; 6]` 使外层索引为 y，与 C++ `mGridSquareType[9][6]`（外层 x）相反；全代码按 [x][y] 访问 | ✅ 2026-11-14 修复（`[[T; 6]; 9]`），进入棋盘的越界 panic 消除 |
 | `tod_foley.rs:322` | 按键/事件触发 foley 播放时 `sfx_id` 裸指针未对齐 → misaligned pointer panic（主线程 abort） | ⚠️ 未修（已发现，待指派；复现：进入任意触发按键音效的界面后按键） |
 | `game_selector.rs` 布局 | reanim 部件（BG_Center/Left/Right、木牌）绘制位置与原版有偏差；缺 FrameBasePose/TrackButton 定位、滑动动画细节 | ✅ 2026-11-17 修复：SELECTOR_OPEN 状态机 + 每帧 TrackButton + 按钮初始态对齐 C++；`SOUND_EVILLAUGH` 资源未注册暂以 SoundLosemusic 近似 |
+| `lawn_app.rs:2235` `is_challenge_without_seed_bank` | Rust 版回查 `Board::choose_seeds_on_current_level`，而后者首行（board.rs:13086）又调用本函数 → 点击"开始冒险模式"进入 Board 时 `IsChallengeWithoutSeedBank ⇄ ChooseSeedsOnCurrentLevel` 无限相互递归 → 主线程栈溢出崩溃。C++ LawnApp.cpp:2229-2240 只按游戏模式/关卡判断，不回查 Board | ✅ 2026-11-28 修复（按 C++ 原版语义重写）；运行验证：点击冒险不再溢出，越过原崩溃点（SOD1ROW 加载）进入关卡场景 |
 
 ### 2026-11-20 第二轮：ANALYSIS_REPORT §1-A 缺口台账 A1~A10 全量修复
 
@@ -92,6 +93,34 @@
 | ~~`lawn_app.rs` `loading_completed`~~ | ✅ 已完成（2026-11-13）：`loading_completed`/`fast_load`/`kill_board`/各 Kill*Screen/各 Finish*Dialog 改为经 `SexyAppBase::safe_delete_list` 延迟释放（ADR-010）；`process_safe_delete_list` 按 C++ SexyAppBase.cpp:2541-2553 实装并在主循环接线。**运行期验证未做**（无 main.pak） |
 
 ## 更新记录
+
+## 2026-11-28 点击"开始冒险模式"栈溢出修复（运行验证通过）
+
+**运行验证通过（cdb 抓栈定位 + SendInput 自动化点击复现/验证）：点击"开始冒险模式"不再崩溃；游戏越过原崩溃点（关卡背景资源 SOD1ROW 加载段）继续进入关卡场景渲染，进程存活。**
+
+### 根因（cdb 溢出断点确认）
+
+点击冒险 → 450 帧倒计时 → `pre_new_game(Adventure)` → `make_new_board`/`init_level` 路径上任意触发
+`LawnApp::is_challenge_without_seed_bank()`（lawn_app.rs:2235）时：
+
+- Rust 版实现为 `!board.choose_seeds_on_current_level()`（回查 Board）
+- 而 `Board::choose_seeds_on_current_level`（board.rs:13086）首行又调用 `app.is_challenge_without_seed_bank()`
+- → `IsChallengeWithoutSeedBank ⇄ ChooseSeedsOnCurrentLevel` 无界相互递归 → 主线程栈溢出（64MB 栈同样溢出，证明无界）
+- cdb 溢出断点：`board::impl$2::choose_seeds_on_current_level::closure$0`（符号层证据）
+
+### 修复
+
+`lawn_app.rs is_challenge_without_seed_bank` 按 C++ LawnApp.cpp:2229-2240 原版语义重写：
+只按 `mGameMode` 枚举（RainingSeeds/Upsell/Intro/ZenGarden/TreeOfWisdom）与
+`IsWhackAZombieLevel()/IsSquirrelLevel()/IsScaryPotterLevel()`（均只查枚举与 board.level，无递归）判断，
+不回查 Board。三个调用点（board.rs:6214 种子槽位数、board.rs:13087、cutscene.rs:771 种子银行滑入）语义均与 C++ 对应点一致，无需改动。
+
+### 自检
+
+cargo fmt 通过；cargo check/build 0 error（仅存量 cfg-if 未用警告）；cargo test 0+0（仓库无测试用例）；
+clippy 无新增告警。临时调试产物（解包 pak、cdb 日志、截图）在 `.tmpbuild/`（未提交）。
+
+遗留（本轮新发现、未修，待指派）：关卡场景渲染右半屏黑块且 CutScene 阶段画面静止（渲染/过场链问题，与本次修复独立）。
 
 ## 2026-11-23 实际运行验证轮（cargo run + 截图验证）
 

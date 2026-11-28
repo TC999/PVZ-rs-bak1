@@ -2233,10 +2233,17 @@ impl LawnApp {
             .map_or(false, |b| unsafe { (*b).stage_is_night() })
     }
     pub fn is_challenge_without_seed_bank(&self) -> bool {
-        self.board.is_some()
-            && !self
-                .board
-                .map_or(false, |b| unsafe { (*b).choose_seeds_on_current_level() })
+        // C++: LawnApp.cpp:2229-2240 —— 只按游戏模式/关卡判断，
+        // 不得回查 Board::ChooseSeedsOnCurrentLevel（后者首行又调用本函数，
+        // 回查会形成 IsChallengeWithoutSeedBank ⇄ ChooseSeedsOnCurrentLevel 无限递归 → 栈溢出）
+        self.game_mode == GameMode::ChallengeRainingSeeds
+            || self.game_mode == GameMode::Upsell
+            || self.game_mode == GameMode::Intro
+            || self.is_whack_a_zombie_level()
+            || self.is_squirrel_level()
+            || self.is_scary_potter_level()
+            || self.game_mode == GameMode::ChallengeZenGarden
+            || self.game_mode == GameMode::ChallengeTreeOfWisdom
     }
     pub fn can_show_almanac(&self) -> bool {
         if self.is_ice_demo() {
