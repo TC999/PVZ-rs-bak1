@@ -94,6 +94,28 @@
 
 ## 更新记录
 
+## 2026-11-29 background1unsodded 位置修复（运行验证通过）
+
+**运行验证通过（SendInput 自动化点击 + 诊断日志 + 截图）：点击"开始冒险模式" → 450 帧倒计时 → Intro 教学过场正常推进（cutscene_time 10→12010）→ 过场结束进入冒险第 1 关，IMAGE_BACKGROUND1UNSODDED 在 (-BOARD_OFFSET, 0) 正确绘制（诊断日志 branch=1、level=1、first_time=true、bg=Day），进程存活无崩溃。**
+
+### 根因链（四个独立问题）
+
+1. **背景绘制走错链路**：Board::draw_backdrop（完整翻译 C++ DrawBackdrop 的 unsodded 逻辑）无任何调用者，实际生效的是自创简化版 draw_background（旧 4137 行：仅用 load_image_by_path 画 background1.jpg，还额外画 C++ 没有的草地网格线）——IMAGE_BACKGROUND1UNSODDED 根本没被绘制。
+   - **修复**：RenderObjectType::Backdrop 分支改调 draw_backdrop（C++ RENDER_ITEM_BACKDROP → Board::DrawBackdrop 语义），删除自创 draw_background。
+
+2. **is_first_time_adventure_mode 语义反转**：原实现 player_info.map_or(false, |p| p.m_finished_adventure == 0)，无档案（None）时返回 false；C++ LawnApp.cpp:2519-2522 为 IsAdventureMode() && !HasFinishedAdventure()，而 HasFinishedAdventure()（2515-2517）是 mPlayerInfo && mPlayerInfo->mFinishedAdventure > 0——**无档案时应视为首游**。同时 has_finished_adventure 原用 != 0，按 C++ 的 > 0 修正。
+   - **修复**：is_first_time_adventure_mode 复用 has_finished_adventure()；has_finished_adventure 改 > 0。
+
+3. **pick_zombie_type 双重取值 panic**（board.rs:12432 旧行号）：tod_pick_from_weighted_array 返回的是 mItem（即 ZombieType 枚举值，与 C++ PvzpPickFromWeightedArray 一致），原代码把它当数组索引再取一次 item，且返回 -1（pick_count=0）时直接越界 panic（index 18446744073709551615）。其他调用点（board.rs:7216 等）均直接用返回值。
+   - **修复**：直接使用返回值 transmute，-1 时回落 ZombieType::Normal（与 pick_from_zombie_type_pool 的 fallback 一致）。
+
+4. **m_cut_scene 从未创建**：Rust board_init 缺失 C++ Board.cpp:97 的 mCutScene = new CutScene()，导致所有过场（Intro/Upsell/关卡入场）永不推进，冒险第 1 关永远无法到达。
+   - **修复**：board_init 末尾创建 CutScene 并绑定 app/board（此时 app.board 尚未登记本 Board，直接绑定 self as *mut Board）；dispose_board 补 m_cut_scene 的延迟释放（对应 C++ Board.cpp:264 析构 delete mCutScene，ADR-010 模式）。
+
+### 自检
+
+cargo fmt 通过；cargo check/build 0 error；cargo test 0+0（仓库无测试用例）；本轮改动文件无新增告警（仅存量 unreachable_patterns/unnecessary_unsafe，行号偏移）。
+
 ## 2026-11-28 点击"开始冒险模式"栈溢出修复（运行验证通过）
 
 **运行验证通过（cdb 抓栈定位 + SendInput 自动化点击复现/验证）：点击"开始冒险模式"不再崩溃；游戏越过原崩溃点（关卡背景资源 SOD1ROW 加载段）继续进入关卡场景渲染，进程存活。**

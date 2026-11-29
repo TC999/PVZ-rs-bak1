@@ -782,6 +782,18 @@ impl Board {
         // 指针接线（与 coin/plant 等 GameObject 相同模式）
         self.cursor_preview.base.board = Some(self as *mut Board);
         self.cursor_preview.base.app = Some(app);
+
+        // C++ Board 构造函数：mCutScene = new CutScene()（Board.cpp:97）；
+        // 与 CutScene 构造函数的 mApp/mBoard 绑定等价（C++ CutScene.cpp:100-101），
+        // 这里直接绑定本 Board（此时 app.board 尚未登记本 Board，不能走 init_app 取旧值）。
+        let cut_scene = Box::new(crate::lawn::cutscene::CutScene::new());
+        let cut_scene_ptr = Box::into_raw(cut_scene);
+        // SAFETY: cut_scene_ptr 刚由 Box::into_raw 取得，本 Board 存活期间唯一持有
+        unsafe {
+            (*cut_scene_ptr).app = Some(app);
+            (*cut_scene_ptr).board = Some(self as *mut Board);
+        }
+        self.m_cut_scene = Some(cut_scene_ptr);
     }
 
     /// 设置关卡（对应 C++ InitLevel 的部分逻辑）
@@ -4063,7 +4075,8 @@ Spawn: {}
                     self.draw_ui_coin_bank(g);
                 }
                 RenderObjectType::Backdrop => {
-                    self.draw_background(g);
+                    // C++: DrawGameObjects 的 RENDER_ITEM_BACKDROP → Board::DrawBackdrop(g)
+                    self.draw_backdrop(g);
                 }
                 RenderObjectType::DoorMask => {
                     self.draw_house_door_top(g);
@@ -4131,67 +4144,6 @@ Spawn: {}
 
         self.m_draw_count = self.m_draw_count.wrapping_add(1);
         self.draw_game_objects(g);
-    }
-
-    /// 绘制背景
-    fn draw_background(&self, g: &mut Graphics) {
-        // 对应 C++ Board::DrawBackdrop：
-        // 1) 按背景类型绘制背景图
-        // 2) 绘制草地网格线（辅助显示格子边界）
-        let bg_path = match self.m_background_type {
-            BackgroundType::Day => Some("images/background1.jpg"),
-            BackgroundType::Night => Some("images/background2.jpg"),
-            BackgroundType::Pool => Some("images/background3.jpg"),
-            BackgroundType::Fog => Some("images/background4.jpg"),
-            BackgroundType::Roof => Some("images/background5.jpg"),
-            BackgroundType::Boss => Some("images/background6boss.jpg"),
-            BackgroundType::MushroomGarden => Some("images/background_mushroomgarden.jpg"),
-            BackgroundType::Greenhouse => Some("images/background_greenhouse.jpg"),
-            BackgroundType::Zombiquarium => Some("images/aquarium1.jpg"),
-            _ => None,
-        };
-
-        if let Some(path) = bg_path {
-            if let Some(img_ptr) = crate::todlib::reanim_loader::load_image_by_path(path) {
-                let img = unsafe { &*img_ptr };
-                if img.width > 0 && img.height > 0 {
-                    // 花园类背景从 (0,0) 绘制，普通草坪从 -BOARD_OFFSET 绘制（对齐 9 列草坪）
-                    let is_garden = matches!(
-                        self.m_background_type,
-                        BackgroundType::MushroomGarden
-                            | BackgroundType::Greenhouse
-                            | BackgroundType::Zombiquarium
-                    );
-                    let draw_x = if is_garden { 0 } else { -BOARD_OFFSET };
-                    g.draw_image_f_xy(img, draw_x as f32, 0.0);
-                }
-            }
-        }
-
-        // 草地网格线（半透明白，便于观察格子边界；对应原版草坪网格）
-        g.set_color(&Color::new(255, 255, 255, 36));
-        let rows = if self.stage_has_6_rows() { 6 } else { 5 };
-        let bottom_y = LAWN_YMIN + rows * 85 + 20;
-        for col in 0..=MAX_GRID_SIZE_X as i32 {
-            let x = LAWN_XMIN + col * 80;
-            g.draw_line(x, LAWN_YMIN, x, bottom_y);
-        }
-        for row in 0..=rows {
-            let y = LAWN_YMIN + row * 85;
-            g.draw_line(LAWN_XMIN, y, LAWN_XMIN + MAX_GRID_SIZE_X as i32 * 80, y);
-        }
-
-        // C++ Board::DrawBackdrop（Board.cpp:5943）: mChallenge->DrawBackdrop(g);
-        if let Some(ch) = self.challenge.as_ref() {
-            ch.draw_backdrop(g);
-        }
-
-        // C++ DrawBackdrop：僵尸获胜场景绘制房门底部（DrawHouseDoorBottom，Board.cpp:5928）
-        if self.app.map_or(false, |app| unsafe {
-            (*app).game_scene == crate::lawn::lawn_app::GameScenes::ZombiesWon
-        }) {
-            self.draw_house_door_bottom(g);
-        }
     }
 
     /// 绘制 UI（对应 C++ Board::DrawUIBottom + DrawShovel + 阳光计数）
@@ -12479,11 +12431,14 @@ Spawn: {}
         }
 
         // 加权随机地取得一种可能的僵尸类型并返回
-        let picked_idx = tod_pick_from_weighted_array(&zombie_weight_array[..pick_count]);
-        unsafe {
-            std::mem::transmute::<i32, ZombieType>(
-                zombie_weight_array[picked_idx as usize].item as i32,
-            )
+        // C++ Board.cpp:2512: PvzpPickFromWeightedArray 返回 mItem（即 ZombieType 枚举值），
+        // 与 board.rs:7216 等其他调用点用法一致；-1（theCount<=0，C++ 为解引用空指针 UB）时
+        // 回落 Normal（与 pick_from_zombie_type_pool 的 fallback 一致）
+        let picked_item = tod_pick_from_weighted_array(&zombie_weight_array[..pick_count]);
+        if picked_item >= 0 {
+            unsafe { std::mem::transmute::<i32, ZombieType>(picked_item as i32) }
+        } else {
+            ZombieType::Normal
         }
     }
 
@@ -12901,6 +12856,20 @@ Spawn: {}
                     // C++ 281: mApp->mEffectSystem->EffectSystemFreeAll();
                     es.effect_system_free_all();
                 }
+            }
+        }
+
+        // C++: Board::~Board → delete mCutScene（Board.cpp:264）；
+        // Rust 经延迟释放（ADR-010），避免 Board 自身仍在被使用时提前释放。
+        // SAFETY: m_cut_scene 由本 Board 独占持有（board_init 中 Box::into_raw），
+        // take() 摘除后拥有权转移给安全删除列表，深度门控保证不在回调栈内释放。
+        if let Some(cs) = self.m_cut_scene.take() {
+            if let Some(app) = self.app {
+                unsafe {
+                    (*app).base.safe_delete_ptr(cs);
+                }
+            } else {
+                let _ = unsafe { Box::from_raw(cs) };
             }
         }
     }

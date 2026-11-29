@@ -2351,9 +2351,10 @@ impl LawnApp {
                 || self.player_info.as_ref().unwrap().m_level >= zombie_def.starting_level)
     }
     pub fn has_finished_adventure(&self) -> bool {
+        // C++: mPlayerInfo && mPlayerInfo->mFinishedAdventure > 0
         self.player_info
             .as_ref()
-            .map_or(false, |p| p.m_finished_adventure != 0)
+            .map_or(false, |p| p.m_finished_adventure > 0)
     }
     pub fn has_beaten_challenge(&self, mode: GameMode) -> bool {
         if self.player_info.is_none() {
@@ -3242,11 +3243,9 @@ impl LawnApp {
         false
     }
     pub fn is_first_time_adventure_mode(&self) -> bool {
-        self.is_adventure_mode()
-            && self
-                .player_info
-                .as_ref()
-                .map_or(false, |p| p.m_finished_adventure == 0)
+        // C++: IsAdventureMode() && !HasFinishedAdventure()
+        // mPlayerInfo == nullptr 时 HasFinishedAdventure() 为 false → 视为首游
+        self.is_adventure_mode() && !self.has_finished_adventure()
     }
     pub fn earned_gold_trophy(&self) -> bool {
         false
