@@ -1,6 +1,8 @@
 # PVZ-rs
 
-（开发中）一个使用 Rust 实现的植物大战僵尸年度版（ GOTY 版），基于 [PvZ-Portable][PvZ-Portable]
+（已废弃）一个使用 Rust 实现的植物大战僵尸年度版（ GOTY 版），基于 [PvZ-Portable][PvZ-Portable]
+
+本仓库已弃用，请移步 [pvz-rs](https://github.com/TC999/pvz-rs)
 
 ## 为什么要重写？
 
